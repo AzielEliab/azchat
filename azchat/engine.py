@@ -111,6 +111,9 @@ _store: dict[str, Any] = {
     "seq": 0,
 }
 
+# Handle rows keep token_sha256. The bearer is returned once at mint or rotate.
+_HANDLE_FIELDS = ("id", "live", "rotated", "successor", "label", "created", "previous")
+
 
 def reset_azchat_store() -> None:
     _store["handles"] = {}
@@ -119,20 +122,85 @@ def reset_azchat_store() -> None:
     _store["seq"] = 0
 
 
+def _is_digest(value: str) -> bool:
+    return len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+
+
+def _project_handle(key: Any, row: Any) -> dict[str, Any] | None:
+    if not isinstance(row, dict):
+        return None
+    digest = str(row.get("token_sha256") or "").strip().lower()
+    if not _is_digest(digest) or digest != str(key or "").strip().lower():
+        return None
+    projected = {field: row[field] for field in _HANDLE_FIELDS if field in row}
+    projected["token_sha256"] = digest
+    return projected
+
+
+def _remember_handle(token: str, fields: dict[str, Any]) -> dict[str, Any]:
+    digest = sha256_hex(token)
+    row = {field: fields[field] for field in _HANDLE_FIELDS if field in fields}
+    row["token_sha256"] = digest
+    _store["handles"][digest] = row
+    return row
+
+
+def _adopt_handle(key: Any, row: Any) -> tuple[str, dict[str, Any]] | None:
+    """Restore a handle from a hash, or from a legacy bearer that is then dropped."""
+    if not isinstance(row, dict):
+        return None
+    raw = str(row.get("token") or "").strip()
+    key_s = str(key or "").strip()
+    digest = str(row.get("token_sha256") or "").strip().lower()
+    if not _is_digest(digest):
+        if raw:
+            digest = sha256_hex(raw)
+        elif key_s and not _is_digest(key_s.lower()):
+            digest = sha256_hex(key_s)
+        elif _is_digest(key_s.lower()):
+            digest = key_s.lower()
+        else:
+            return None
+    if not _is_digest(digest):
+        return None
+    key_l = key_s.lower()
+    if _is_digest(key_l) and key_l != digest:
+        return None
+    adopted = {field: row[field] for field in _HANDLE_FIELDS if field in row}
+    adopted["token_sha256"] = digest
+    adopted["live"] = row.get("live") is True
+    return digest, adopted
+
+
 def session_snapshot() -> dict[str, Any]:
+    handles: dict[str, Any] = {}
+    for key, row in _store["handles"].items():
+        projected = _project_handle(key, row)
+        if projected is not None:
+            handles[projected["token_sha256"]] = projected
+    rooms = _store["rooms"]
+    bus = _store["bus"]
     return {
-        "handles": _store["handles"],
-        "rooms": _store["rooms"],
-        "bus": _store["bus"],
+        "handles": handles,
+        "rooms": dict(rooms) if isinstance(rooms, dict) else {},
+        "bus": list(bus) if isinstance(bus, list) else [],
         "seq": _store["seq"],
     }
 
 
 def session_restore(data: dict[str, Any]) -> None:
-    handles = data.get("handles")
+    incoming = data.get("handles")
+    handles: dict[str, Any] = {}
+    if isinstance(incoming, dict):
+        for key, row in incoming.items():
+            adopted = _adopt_handle(key, row)
+            if adopted is None:
+                continue
+            digest, cleaned = adopted
+            handles[digest] = cleaned
     rooms = data.get("rooms")
     bus = data.get("bus")
-    _store["handles"] = dict(handles) if isinstance(handles, dict) else {}
+    _store["handles"] = handles
     _store["rooms"] = dict(rooms) if isinstance(rooms, dict) else {}
     _store["bus"] = list(bus) if isinstance(bus, list) else []
     try:
@@ -317,7 +385,7 @@ def lookup_handle(token: Any) -> dict[str, Any] | None:
     key = str(token or "").strip()
     if not key:
         return None
-    row = _store["handles"].get(key)
+    row = _store["handles"].get(sha256_hex(key))
     if not row or row.get("live") is not True:
         return None
     return row
@@ -333,16 +401,19 @@ def handle_new(payload: dict[str, Any] | None = None) -> dict[str, Any]:
     src = payload if isinstance(payload, dict) else {}
     token = token_bytes()
     hid = next_id("h")
-    row = {
-        "id": hid,
-        "token": token,
-        "live": True,
-        "rotated": False,
-        "successor": None,
-        "label": clip(src.get("label") or src.get("agent") or "handle", 48),
-        "created": now_iso(),
-    }
-    _store["handles"][token] = row
+    label = clip(src.get("label") or src.get("agent") or "handle", 48)
+    created = now_iso()
+    row = _remember_handle(
+        token,
+        {
+            "id": hid,
+            "live": True,
+            "rotated": False,
+            "successor": None,
+            "label": label,
+            "created": created,
+        },
+    )
     receipt = receipt_of({"op": "handle_new", "handle_id": hid, "label": row["label"], "ts": row["created"]})
     return {
         "ok": True,
@@ -369,17 +440,18 @@ def handle_rotate(payload: dict[str, Any] | None = None) -> dict[str, Any]:
     current["live"] = False
     current["rotated"] = True
     current["successor"] = next_id_value
-    nxt = {
-        "id": next_id_value,
-        "token": next_token,
-        "live": True,
-        "rotated": False,
-        "successor": None,
-        "label": current["label"],
-        "created": now_iso(),
-        "previous": current["id"],
-    }
-    _store["handles"][next_token] = nxt
+    nxt = _remember_handle(
+        next_token,
+        {
+            "id": next_id_value,
+            "live": True,
+            "rotated": False,
+            "successor": None,
+            "label": current["label"],
+            "created": now_iso(),
+            "previous": current["id"],
+        },
+    )
     receipt = receipt_of({"op": "handle_rotate", "from": current["id"], "to": nxt["id"], "ts": nxt["created"]})
     return {
         "ok": True,
@@ -782,7 +854,11 @@ def import_export(payload: dict[str, Any] | None = None) -> dict[str, Any]:
         "ok": True,
         "op": "import_export",
         "mode": "export",
-        "handles_live": [h["id"] for h in _store["handles"].values() if h.get("live")],
+        "handles_live": [
+            h["id"]
+            for h in _store["handles"].values()
+            if isinstance(h, dict) and h.get("live") is True and h.get("id")
+        ],
         "rooms": [
             {
                 "id": r["id"],

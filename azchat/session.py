@@ -1,6 +1,7 @@
 """Client-held session file for the local CLI and loopback UI.
 
 Hosted import/export stays unstored. This file lives on the person's computer.
+The file keeps a hash of each handle token. It does not keep the token.
 Author: Aziel Eliab only.
 """
 
@@ -61,11 +62,10 @@ def save_session() -> None:
 def session_view() -> dict[str, Any]:
     snap = session_snapshot()
     handles: list[dict[str, Any]] = []
-    for token, row in snap["handles"].items():
+    for row in snap["handles"].values():
         if isinstance(row, dict) and row.get("live") is True:
             handles.append(
                 {
-                    "token": token,
                     "label": row.get("label"),
                     "id": row.get("id"),
                     "live": True,

@@ -131,6 +131,9 @@ def test_session_file_keeps_handles_for_the_next_command(capsys, monkeypatch, tm
     first = json.loads(capsys.readouterr().out)
     assert main(["handle-new", "--json", "--label", "other"]) == 0
     second = json.loads(capsys.readouterr().out)
+    stored = (tmp_path / "state.json").read_text(encoding="utf-8")
+    assert first["token"] not in stored
+    assert second["token"] not in stored
     reset_azchat_store()
     assert main(["room-open", "--json", "--token-a", first["token"], "--token-b", second["token"]]) == 0
     room = json.loads(capsys.readouterr().out)

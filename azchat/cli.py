@@ -298,7 +298,7 @@ def _humanize(data: dict[str, Any]) -> str:
             f"handle id: {data.get('handle_id')}\n"
             f"token: {data.get('token')}\n"
             "\n"
-            "Save this token. It stays in the session file on this computer.\n"
+            "Save this token. The session file does not keep it.\n"
             "Next: azchat handle-new --label other\n"
         )
     if op == "handle_rotate":

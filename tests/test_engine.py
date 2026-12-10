@@ -16,6 +16,7 @@ from azchat.engine import (
     handle_rotate,
     health,
     import_export,
+    lookup_handle,
     reset_azchat_store,
     room_host,
     room_join,
@@ -23,6 +24,8 @@ from azchat.engine import (
     room_open,
     room_post,
     room_pull,
+    session_restore,
+    session_snapshot,
     verify_receipt,
 )
 
@@ -104,6 +107,85 @@ def test_import_export_client_held() -> None:
     incoming = import_export({"mode": "import"})
     assert incoming["accepted"] is True
     assert incoming["stored"] is False
+
+
+def _key_names(value: object) -> set[str]:
+    found: set[str] = set()
+    if isinstance(value, dict):
+        for key, item in value.items():
+            found.add(str(key))
+            found.update(_key_names(item))
+    elif isinstance(value, list):
+        for item in value:
+            found.update(_key_names(item))
+    return found
+
+
+def test_sec068_export_and_restore_omit_handle_tokens() -> None:
+    """Unauthorized export and restore must not carry a live handle bearer."""
+    minted = handle_new({"label": "agent"})
+    token = minted["token"]
+    rotated = handle_rotate({"token": token})
+    live = rotated["token"]
+    assert lookup_handle(token) is None
+    assert lookup_handle(live)["id"] == rotated["handle_id"]
+
+    for key, row in _store["handles"].items():
+        assert "token" not in row
+        assert key not in {token, live}
+        assert row.get("token_sha256") == key
+        assert token not in _blob(row)
+        assert live not in _blob(row)
+
+    exported = import_export({"mode": "export"})
+    export_blob = _blob(exported)
+    assert token not in export_blob
+    assert live not in export_blob
+    assert "token" not in _key_names(exported)
+
+    snap = session_snapshot()
+    snap_blob = _blob(snap)
+    assert token not in snap_blob
+    assert live not in snap_blob
+
+    reset_azchat_store()
+    session_restore(snap)
+    assert lookup_handle(live)["id"] == rotated["handle_id"]
+    assert lookup_handle(token) is None
+    assert live not in _blob(session_snapshot())
+    assert live not in _blob(import_export({"mode": "export"}))
+
+    reset_azchat_store()
+    session_restore(
+        {
+            "handles": {
+                live: {
+                    "id": "h_legacy",
+                    "token": live,
+                    "live": True,
+                    "label": "legacy",
+                    "rotated": False,
+                    "successor": None,
+                    "created": "t",
+                }
+            },
+            "seq": 1,
+        }
+    )
+    assert lookup_handle(live)["id"] == "h_legacy"
+    retained = _blob({"handles": _store["handles"], "snap": session_snapshot(), "export": import_export()})
+    assert live not in retained
+    assert "token" not in _key_names(_store["handles"])
+
+    reset_azchat_store()
+    incoming = import_export(
+        {"mode": "import", "token": live, "handles": {live: {"token": live, "live": True, "id": "h_import"}}}
+    )
+    assert incoming["stored"] is False
+    assert incoming["accepted"] is True
+    assert lookup_handle(live) is None
+    assert live not in _blob(import_export({"mode": "export"}))
+    assert live not in _blob(session_snapshot())
 
 
 def _blob(payload: dict) -> str:

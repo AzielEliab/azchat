@@ -39,6 +39,25 @@ from azchat.engine import (
 from azchat.errors import AzChatError
 from azchat.session import load_session, save_session, session_path
 
+
+def port_number(value: str) -> int:
+    """argparse type for --port: a whole number from 0 to 65535 (0 = OS-picked free port).
+
+    Rejects out-of-range values up front with a usage error (exit 2) instead of
+    letting the bind fail later with OverflowError.
+    """
+    try:
+        port = int(value)
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError(
+            f"port must be a whole number from 0 to 65535 (got {value!r})"
+        ) from None
+    if not 0 <= port <= 65535:
+        raise argparse.ArgumentTypeError(
+            f"port must be a whole number from 0 to 65535 (got {port})"
+        )
+    return port
+
 _AS_JSON = False
 
 WELCOME = """AZChat opens short-lived rooms with spendable handles.
@@ -146,6 +165,8 @@ def explain_usage(message: str) -> tuple[str, str]:
         return ("That option is not recognized.", "Try: azchat --help")
     if "expected one argument" in message or "invalid" in message:
         return ("That value is not usable.", "Try: azchat --help")
+    if "0 to 65535" in message:
+        return (message[0].upper() + message[1:] + ".", "Try: azchat ui --port 8878")
     return ("AZChat could not run that command.", "Try: azchat --help")
 
 
@@ -524,7 +545,7 @@ def build_parser() -> AzChatParser:
 
     ui = sub.add_parser("ui", help="Open the local app on this computer.")
     ui.add_argument("--host", default="127.0.0.1", help="Loopback address.")
-    ui.add_argument("--port", type=int, default=8878, help="Loopback port.")
+    ui.add_argument("--port", type=port_number, default=8878, help="Loopback port.")
 
     return p
 

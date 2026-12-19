@@ -654,14 +654,19 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "ui":
             from azchat.ui import serve
 
+            from azchat.ui import DEFAULT_PORT, cli_port_choice, port_in_use
+
+            port, fallback = cli_port_choice(args.port, DEFAULT_PORT, argv=cleaned)
             try:
-                serve(host=args.host, port=args.port)
+                serve(host=args.host, port=port, fallback=fallback)
             except ValueError as exc:
                 return _fail(str(exc), "Try: azchat ui", as_json)
             except OSError as exc:
                 detail = exc.strerror or str(exc)
+                if port_in_use(exc):
+                    detail = "address already in use (by AZChat or another local app)"
                 return _fail(
-                    f"Could not listen on {args.host}:{args.port}. {detail}",
+                    f"Could not listen on {args.host}:{port}. {detail}",
                     "Try: azchat ui --port 8879",
                     as_json,
                 )
